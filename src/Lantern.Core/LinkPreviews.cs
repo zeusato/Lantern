@@ -7,13 +7,15 @@ using System.Text.RegularExpressions;
 
 namespace Lantern.Core;
 
-public sealed record LinkPreview(string Title, string SiteName, Uri? ImageUrl, byte[]? ImageBytes = null);
+public sealed record LinkPreview(string Title, string SiteName, Uri? ImageUrl, byte[]? ImageBytes = null,
+    string Description = "", OnlineVideo? Video = null, bool FromPage = false);
 
 public sealed class LinkPreviews : IDisposable
 {
     private readonly HttpClient http;
     private readonly SemaphoreSlim parallel = new(3, 3);
-    private readonly ConcurrentDictionary<string, Task<LinkPreview?>> cache = new();
+    private sealed record Entry(DateTimeOffset Created, Lazy<Task<LinkPreview?>> Preview);
+    private readonly ConcurrentDictionary<string, Entry> cache = new();
     private readonly CancellationTokenSource lifetime = new();
     public LinkPreviews(HttpMessageHandler? handler = null)
     {
@@ -39,16 +41,25 @@ public sealed class LinkPreviews : IDisposable
     public Task<LinkPreview?> GetAsync(Uri uri)
     {
         if (!AllowedUri(uri)) return Task.FromResult<LinkPreview?>(null);
-        if (cache.Count > 256) cache.Clear();
-        return cache.GetOrAdd(uri.AbsoluteUri, _ => FetchAsync(uri));
+        if (OnlineVideo.IsMediaFile(uri))
+            return Task.FromResult<LinkPreview?>(new(Path.GetFileName(uri.AbsolutePath), uri.Host, null, Video: new(uri)));
+        if (cache.Count >= 128) cache.Clear();
+        var now = DateTimeOffset.UtcNow;
+        var entry = cache.AddOrUpdate(uri.AbsoluteUri, _ => NewEntry(), (_, old) =>
+            now - old.Created < TimeSpan.FromMinutes(5) ? old : NewEntry());
+        return entry.Preview.Value;
+
+        Entry NewEntry() => new(now, new(() => FetchAsync(uri)));
     }
     private async Task<LinkPreview?> FetchAsync(Uri uri)
     {
-        try { await parallel.WaitAsync(lifetime.Token); } catch (OperationCanceledException) { return null; }
+        try { await parallel.WaitAsync(lifetime.Token).ConfigureAwait(false); } catch (OperationCanceledException) { return null; }
         try
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token); timeout.CancelAfter(TimeSpan.FromSeconds(7));
-            var page = await ReadAsync(uri, 512 * 1024, false, timeout.Token); if (page is null) return null;
+            var page = await ReadAsync(uri, 512 * 1024, false, timeout.Token).ConfigureAwait(false); if (page is null) return null;
+            if (page.Value.Type.StartsWith("video/", StringComparison.OrdinalIgnoreCase))
+                return new(Path.GetFileName(page.Value.FinalUri.AbsolutePath), uri.Host, null, Video: new(page.Value.FinalUri));
             var preview = Parse(Encoding.UTF8.GetString(page.Value.Bytes), page.Value.FinalUri);
             if (preview.ImageUrl is not null)
             {
@@ -60,7 +71,7 @@ public sealed class LinkPreviews : IDisposable
         catch (Exception ex) when (ex is HttpRequestException or IOException or OperationCanceledException or RegexMatchTimeoutException or ArgumentException or ObjectDisposedException) { return null; }
         finally { parallel.Release(); }
     }
-    private async Task<(byte[] Bytes, Uri FinalUri)?> ReadAsync(Uri uri, int limit, bool image, CancellationToken ct)
+    private async Task<(byte[] Bytes, Uri FinalUri, string Type)?> ReadAsync(Uri uri, int limit, bool image, CancellationToken ct)
     {
         for (int redirect = 0; redirect < 4; redirect++)
         {
@@ -68,7 +79,8 @@ public sealed class LinkPreviews : IDisposable
             using var response = await http.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, ct);
             if ((int)response.StatusCode is >= 300 and < 400 && response.Headers.Location is { } location) { uri = location.IsAbsoluteUri ? location : new Uri(uri, location); continue; }
             if (!response.IsSuccessStatusCode) return null;
-            var type = response.Content.Headers.ContentType?.MediaType ?? "";
+            var type = response.Content.Headers.ContentType?.MediaType?.ToLowerInvariant() ?? "";
+            if (!image && type.StartsWith("video/")) return ([], uri, type);
             if (image ? !type.StartsWith("image/", StringComparison.OrdinalIgnoreCase) || type.Contains("svg", StringComparison.OrdinalIgnoreCase) : type is not ("text/html" or "application/xhtml+xml")) return null;
             if (image && response.Content.Headers.ContentLength > limit) return null;
             await using var input = await response.Content.ReadAsStreamAsync(ct); using var output = new MemoryStream(); var buffer = new byte[8192];
@@ -78,7 +90,7 @@ public sealed class LinkPreviews : IDisposable
                 if (count == 0) break; output.Write(buffer, 0, count);
             }
             if (image && output.Length > limit) return null;
-            return (output.ToArray().Take(limit).ToArray(), uri);
+            return (output.ToArray().Take(limit).ToArray(), uri, type);
         }
         return null;
     }
@@ -87,15 +99,50 @@ public sealed class LinkPreviews : IDisposable
         var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (Match tag in Regex.Matches(html, @"<meta\b[^>]{0,4096}>", RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(150)))
         {
-            var attrs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            foreach (Match attr in Regex.Matches(tag.Value, "(?<key>[\\w:-]+)\\s*=\\s*(?:\"(?<value>[^\"]*)\"|'(?<value>[^']*)'|(?<value>[^\\s>]+))", RegexOptions.None, TimeSpan.FromMilliseconds(150))) attrs[attr.Groups["key"].Value] = WebUtility.HtmlDecode(attr.Groups["value"].Value);
+            var attrs = Attributes(tag.Value);
             var key = attrs.GetValueOrDefault("property") ?? attrs.GetValueOrDefault("name");
             if (key is not null && attrs.TryGetValue("content", out var value)) values.TryAdd(key, value);
         }
         var title = values.GetValueOrDefault("og:title") ?? values.GetValueOrDefault("twitter:title") ?? WebUtility.HtmlDecode(Regex.Match(html, @"<title\b[^>]*>([^<]{0,1000})</title>", RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(150)).Groups[1].Value);
         var image = values.GetValueOrDefault("og:image:secure_url") ?? values.GetValueOrDefault("og:image") ?? values.GetValueOrDefault("og:image:url") ?? values.GetValueOrDefault("twitter:image");
         Uri? imageUrl = image is not null && Uri.TryCreate(page, image, out var parsed) && AllowedUri(parsed) ? parsed : null;
-        return new LinkPreview(Clean(title, 180), Clean(values.GetValueOrDefault("og:site_name") ?? page.Host, 80), imageUrl);
+        var description = values.GetValueOrDefault("og:description") ?? values.GetValueOrDefault("twitter:description") ?? values.GetValueOrDefault("description") ?? "";
+        var mediaType = values.GetValueOrDefault("og:video:type") ?? "";
+        OnlineVideo? video = null;
+        foreach (var key in new[] { "og:video:secure_url", "og:video:url", "og:video" })
+        {
+            video = MediaSource(values.GetValueOrDefault(key), mediaType);
+            if (video is not null) break;
+        }
+        if (video is null)
+        {
+            // Only sources inside a video element belong to the player (picture/audio also use source tags).
+            foreach (Match element in Regex.Matches(html, @"<video\b(?<attrs>[^>]{0,4096})>(?<body>[\s\S]{0,16384}?)(?:</video\s*>|$)", RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(150)))
+            {
+                video = MediaSource(Attributes(element.Groups["attrs"].Value).GetValueOrDefault("src"), "video/");
+                if (video is not null) break;
+                foreach (Match source in Regex.Matches(element.Groups["body"].Value, @"<source\b[^>]{0,4096}>", RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(150)))
+                {
+                    var attrs = Attributes(source.Value);
+                    video = MediaSource(attrs.GetValueOrDefault("src"), attrs.GetValueOrDefault("type") ?? "video/");
+                    if (video is not null) break;
+                }
+                if (video is not null) break;
+            }
+        }
+        return new LinkPreview(Clean(title, 180), Clean(values.GetValueOrDefault("og:site_name") ?? page.Host, 80), imageUrl,
+            Description: Clean(description, 320), Video: video ?? OnlineVideo.FromLink(page), FromPage: true);
+
+        OnlineVideo? MediaSource(string? value, string mime) =>
+            !string.IsNullOrWhiteSpace(value) && Uri.TryCreate(page, value, out var source) && AllowedUri(source) &&
+            (mime.StartsWith("video/", StringComparison.OrdinalIgnoreCase) || mime.Length == 0 && OnlineVideo.IsMediaFile(source)) ? new(source) : null;
+    }
+    private static Dictionary<string, string> Attributes(string tag)
+    {
+        var attrs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (Match attr in Regex.Matches(tag, "(?<key>[\\w:-]+)\\s*=\\s*(?:\"(?<value>[^\"]*)\"|'(?<value>[^']*)'|(?<value>[^\\s>]+))", RegexOptions.None, TimeSpan.FromMilliseconds(150)))
+            attrs[attr.Groups["key"].Value] = WebUtility.HtmlDecode(attr.Groups["value"].Value);
+        return attrs;
     }
     private static string Clean(string value, int max)
     {

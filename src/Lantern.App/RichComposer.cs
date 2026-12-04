@@ -47,7 +47,7 @@ public sealed class RichComposer : RichTextBox
         IsUndoEnabled = false; IsUndoEnabled = true;
         CaretPosition = Document.ContentEnd;
     }
-    private static RichTextContent Plain(string text) => new() { Paragraphs = text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n').Select(s => new RichParagraph { Runs = [new() { Text = s }] }).ToList() };
+    internal static RichTextContent Plain(string text) => new() { Paragraphs = text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n').Select(s => new RichParagraph { Runs = [new() { Text = s }] }).ToList() };
 
     private List<TextPointer> Positions()
     {
@@ -211,16 +211,61 @@ internal static class RichDocuments
         return document;
     }
 
-    internal static RichTextBox MessageText(ChatMessage message, Action<Uri> openLink)
+    internal static RichTextBox MessageText(ChatMessage message, Action<Uri> openLink, IReadOnlySet<Uri>? hiddenLinks = null)
     {
-        if (message.RichText is not { } rich) return EmojiAssets.MessageText(message.Text, openLink);
-        try { rich.Validate(message.Text); }
-        catch (System.IO.InvalidDataException) { return EmojiAssets.MessageText(message.Text, openLink); }
+        var rich = message.RichText;
+        try { rich?.Validate(message.Text); }
+        catch (System.IO.InvalidDataException) { rich = null; }
+        var plain = message.Text;
+        if (hiddenLinks is { Count: > 0 })
+        {
+            var caption = WithoutPreviewLinks(rich ?? RichComposer.Plain(plain), hiddenLinks);
+            plain = caption.PlainText();
+            if (string.IsNullOrWhiteSpace(plain)) return new RichTextBox { Visibility = Visibility.Collapsed };
+            if (rich is not null) rich = caption;
+        }
+        if (rich is null) return EmojiAssets.MessageText(plain, openLink);
         var box = new SizedMessage(Create(rich, openLink, display: true), rich) { IsReadOnly = true, IsDocumentEnabled = true, Background = Brushes.Transparent,
             BorderThickness = new Thickness(0), Padding = new Thickness(0), MinHeight = 0, MinWidth = 0, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
         box.SetResourceReference(Control.ForegroundProperty, "TextBrush");
         box.CommandBindings.Add(new CommandBinding(ApplicationCommands.Copy, (_, e) => { if (!box.Selection.IsEmpty) Clipboard.SetText(EmojiAssets.SelectionText(box.Selection.Start, box.Selection.End)); e.Handled = true; }, (_, e) => { e.CanExecute = !box.Selection.IsEmpty; e.Handled = true; }));
         return box;
+    }
+
+    private static RichTextContent WithoutPreviewLinks(RichTextContent source, IReadOnlySet<Uri> hiddenLinks)
+    {
+        var caption = new RichTextContent();
+        foreach (var paragraph in source.Paragraphs)
+        {
+            var text = string.Concat(paragraph.Runs.Select(run => run.Text));
+            var links = MessageLinks.Find(text).Where(link => hiddenLinks.Contains(link.Uri)).ToArray();
+            if (links.Length == 0) { caption.Paragraphs.Add(paragraph); continue; }
+            var omit = new bool[text.Length];
+            foreach (var link in links)
+            {
+                var end = link.Start + link.Length;
+                if (link.Start > 0 && char.IsWhiteSpace(text[link.Start - 1]))
+                    while (end < text.Length && text[end] is ' ' or '\t') end++;
+                Array.Fill(omit, true, link.Start, end - link.Start);
+            }
+            var first = 0;
+            while (first < text.Length && (omit[first] || char.IsWhiteSpace(text[first]))) first++;
+            if (first == text.Length) continue;
+            var last = text.Length - 1;
+            while (omit[last] || char.IsWhiteSpace(text[last])) last--;
+            var kept = new RichParagraph { List = paragraph.List, Indent = paragraph.Indent, Number = paragraph.Number };
+            int offset = 0;
+            foreach (var run in paragraph.Runs)
+            {
+                var visible = new System.Text.StringBuilder();
+                for (int i = Math.Max(first, offset); i < offset + run.Text.Length && i <= last; i++)
+                    if (!omit[i]) visible.Append(text[i]);
+                if (visible.Length > 0) kept.Runs.Add(run with { Text = visible.ToString() });
+                offset += run.Text.Length;
+            }
+            caption.Paragraphs.Add(kept);
+        }
+        return caption;
     }
 
     private sealed class SizedMessage(FlowDocument document, RichTextContent rich) : RichTextBox(document)

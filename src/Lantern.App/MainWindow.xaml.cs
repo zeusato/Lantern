@@ -32,7 +32,8 @@ public partial class MainWindow : Window
     private DispatcherTimer sessionTimer = null!;
     private DispatcherTimer updateTimer = null!;
     private readonly UpdateController updates = new();
-    private readonly LinkPreviews linkPreviews = new();
+    private readonly LinkPreviews linkPreviews;
+    private (string MessageId, LinkPreviewCard Card)? activeLinkVideo;
     private int sessionTicks;
     private readonly Dictionary<string, (TextBlock Label, DateTimeOffset Deadline)> expiryLabels = [];
     private TrayIcon? tray;
@@ -57,8 +58,10 @@ public partial class MainWindow : Window
     private LoginView? loginView;
     private bool ConversationProtected => selectedId.Length > 0 && App.Vault.IsConversationLocked(selectedId) && !unlockedConversations.Contains(selectedId);
     private readonly CancellationTokenSource uiLifetime = new();
-    public MainWindow(bool requireLogin = false)
+    public MainWindow(bool requireLogin = false) : this(requireLogin, new LinkPreviews()) { }
+    internal MainWindow(bool requireLogin, LinkPreviews previews)
     {
+        linkPreviews = previews;
         InitializeComponent();
         TaskbarItemInfo = new System.Windows.Shell.TaskbarItemInfo();
         EmojiButton.Content = EmojiAssets.Icon("🙂", 25);
@@ -285,6 +288,7 @@ public partial class MainWindow : Window
         RefreshReplyPreview();
         if (ConversationProtected || appLocking)
         {
+            StopLinkVideo();
             Composer.Clear(); MessageSearch.Clear(); ClearSharedContent(); RefreshSharedButton.IsEnabled = false;
             Composer.IsEnabled = false; SendButton.IsEnabled = false; AttachButton.IsEnabled = false; PairBanner.Visibility = Visibility.Collapsed;
             foreach (var player in players) player.Close(); players.Clear(); gameCards.Clear(); MessagesPanel.Children.Clear(); expiryLabels.Clear(); progress.Clear();
@@ -327,6 +331,7 @@ public partial class MainWindow : Window
             var joinsNext = index + 1 < messages.Count && MessageGrouping.CanJoin(msg, messages[index + 1]);
             MessagesPanel.Children.Add(MessageBubble(msg, joinsPrevious, joinsNext));
         }
+        if (activeLinkVideo is { } active && !active.Card.IsDescendantOf(MessagesPanel)) StopLinkVideo();
         if (shouldScroll) Dispatcher.BeginInvoke(() => ChatScroll.ScrollToEnd(), DispatcherPriority.Loaded);
     }
     private FrameworkElement MessageBubble(ChatMessage msg, bool joinsPrevious = false, bool joinsNext = false)
@@ -383,7 +388,41 @@ public partial class MainWindow : Window
         }
         else if (msg.Kind == "text")
         {
-            var text = RichDocuments.MessageText(msg, OpenChatLink); text.ContextMenu = messageMenu; content.Children.Add(text);
+            var cards = new Dictionary<Uri, LinkPreviewCard>();
+            var caption = new ContentPresenter();
+            content.Children.Add(caption);
+            void OpenLink(Uri uri)
+            {
+                if (cards.TryGetValue(uri, out var preview) && preview.TryPlay()) return;
+                OpenChatLink(uri);
+            }
+            void UpdateCaption()
+            {
+                var hidden = cards.Values.Where(c => c.HasPagePreview).Select(c => c.Link).ToHashSet();
+                var text = RichDocuments.MessageText(msg, OpenLink, hidden);
+                text.ContextMenu = messageMenu;
+                caption.Content = text;
+                if (cards.Values.FirstOrDefault() is { } first)
+                    first.Margin = new Thickness(0, text.Visibility == Visibility.Collapsed ? 0 : 6, 0, 0);
+            }
+            foreach (var uri in MessageLinks.Find(msg.Text).Select(link => link.Uri).Where(LinkPreviews.AllowedUri).Distinct().Take(3))
+            {
+                LinkPreviewCard preview;
+                if (activeLinkVideo is { } active && active.MessageId == msg.Id && active.Card.Link == uri && active.Card.Playing)
+                {
+                    preview = active.Card;
+                    (preview.Parent as Panel)?.Children.Remove(preview);
+                }
+                else preview = new LinkPreviewCard(uri, linkPreviews, () => OpenChatLink(uri), card =>
+                {
+                    StopLinkVideo();
+                    activeLinkVideo = (msg.Id, card);
+                });
+                cards.Add(uri, preview);
+                preview.PreviewShown = UpdateCaption;
+                content.Children.Add(preview);
+            }
+            UpdateCaption();
         }
         else if (msg.Sticker is not null && File.Exists(msg.FilePath))
         {
@@ -936,7 +975,12 @@ public partial class MainWindow : Window
         DetailsColumn.Width = new GridLength(detailsVisible && ActualWidth >= 1150 ? 300 : 0); DetailsPanel.Visibility = DetailsColumn.Width.Value > 0 ? Visibility.Visible : Visibility.Collapsed;
         ContactsColumn.Width = new GridLength(ActualWidth < 950 ? 240 : 290);
     }
-    private void CloseMediaViews() { foreach (var window in mediaWindows.ToArray()) window.Close(); }
+    private void StopLinkVideo()
+    {
+        activeLinkVideo?.Card.Stop();
+        activeLinkVideo = null;
+    }
+    private void CloseMediaViews() { StopLinkVideo(); foreach (var window in mediaWindows.ToArray()) window.Close(); }
     private void LockConversationClick(object sender, RoutedEventArgs e)
     {
         mobile.LockConversation(selectedId);
@@ -1035,7 +1079,7 @@ public partial class MainWindow : Window
             return;
         }
         e.Cancel = true; closing = true; InAppDialog.CancelAll(this); refreshTimer.Stop(); uiLifetime.Cancel(); Microsoft.Win32.SystemEvents.UserPreferenceChanged -= SystemThemeChanged;
-        sessionTimer.Stop(); updateTimer.Stop(); updates.Dispose(); linkPreviews.Dispose();
+        sessionTimer.Stop(); updateTimer.Stop(); updates.Dispose(); StopLinkVideo(); linkPreviews.Dispose();
         tray?.Dispose();
         if (emojiPopup is not null) emojiPopup.IsOpen = false;
         foreach (var player in players) player.Close();

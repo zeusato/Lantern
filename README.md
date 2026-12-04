@@ -1,6 +1,6 @@
 # Lantern
 
-Ứng dụng Windows để chat và chia sẻ ảnh, video, tệp trong mạng LAN IPv4. Chat không cần máy chủ trung tâm, tài khoản cloud hoặc Internet; không có telemetry. Mỗi bản app lắng nghe kết nối của các peer khác. Chức năng cập nhật tùy chọn kết nối GitHub Releases của `zeusato/Lantern`. Khi mở tab Link, app truy cập trang web công khai và ảnh Open Graph để hiện bản xem trước; không có Internet vẫn hiện đường dẫn.
+Ứng dụng Windows để chat và chia sẻ ảnh, video, tệp trong mạng LAN IPv4. Chat không cần máy chủ trung tâm, tài khoản cloud hoặc Internet; không có telemetry. Mỗi bản app lắng nghe kết nối của các peer khác. Chức năng cập nhật tùy chọn kết nối GitHub Releases của `zeusato/Lantern`. Khi hiển thị tin nhắn có link hoặc mở tab Link, app truy cập trang công khai và ảnh Open Graph để hiện bản xem trước. Khi ngoại tuyến vẫn có thể sao chép đường dẫn.
 
 ## Chạy bản phát hành
 
@@ -57,7 +57,7 @@ Bản phát hành tự chứa .NET runtime. Không cần cài SDK, Visual Studio
 - Ctrl+V dán ảnh clipboard thành ảnh PNG, gửi theo luồng nhận tệp thông thường.
 - Toast Windows khi có tin mới: **mặc định bật, chỉ báo có tin nhắn mới**; giữ lựa chọn đã lưu của người dùng. Trong Hồ sơ và cài đặt có thể chọn hiện người gửi/nội dung hoặc tắt. App/hội thoại bị khóa hoặc bật chống chụp luôn dùng thông báo chung; Windows có thể ẩn thông báo theo cấu hình hệ thống.
 - Chấm trạng thái dưới tên: xanh online, xám offline, vàng khi máy không có thao tác 15 phút, đỏ Không làm phiền. Bấm chấm trạng thái ở thanh trái để đổi. Không làm phiền chặn toast tin nhắn, vẫn đếm tin chưa đọc.
-- Bảng thông tin có Chia sẻ, Tìm kiếm và Cài đặt; Chia sẻ chia thành Media, Tệp và Link. Media là lưới thumbnail vuông; video dùng thumbnail Windows nếu codec hỗ trợ. Link có ảnh Open Graph ở trên và tiêu đề nếu trang cung cấp. Không tải preview cho địa chỉ LAN/nội bộ.
+- Bảng thông tin có Chia sẻ, Tìm kiếm và Cài đặt; Chia sẻ chia thành Media, Tệp và Link. Media là lưới thumbnail vuông; video dùng thumbnail Windows nếu codec hỗ trợ. Tin nhắn hiện thẻ cho tối đa ba link công khai khác nhau, gồm ảnh, tiêu đề, mô tả và tên miền khi có. Khi thẻ tải được, URL trong lời nhắn tự ẩn. **Copy tin nhắn** vẫn sao chép nguyên văn. Bấm **Phát trong chat** để xem video trực tiếp hoặc video Facebook/YouTube cho phép nhúng trong khung theo tỷ lệ gốc. Không tải preview cho địa chỉ LAN/nội bộ.
 - Tin tự hủy: Cài đặt hội thoại → Tin nhắn tự hủy → chọn 10 giây đến 7 ngày. Chỉ áp dụng cho tin gửi sau khi đổi cài đặt; đếm từ lúc người nhận đọc (nhóm: lượt đọc đầu tiên), đồng bộ hạn xóa. Khi offline, hạn xóa được đồng bộ lại lúc kết nối; máy đang chạy kiểm tra hạn mỗi giây. Hai bên cần dùng bản 1.1 trở lên.
 - Chia sẻ liên hệ đã ghép đôi bằng thẻ tên/IP/danh tính. Tên riêng không được gửi. Người nhận vẫn phải xác minh trước khi tin cậy.
 - Nút kính lúp ở thanh trái tìm theo tên công khai qua danh bạ các máy đã ghép đôi đang online. Kết quả không tự cấp quyền tin cậy. Nếu chưa ai biết người cần tìm, dùng IP hoặc nhờ chia sẻ liên hệ.

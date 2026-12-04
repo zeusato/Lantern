@@ -6,6 +6,12 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Lantern.Core;
 
+if (args.FirstOrDefault() == "--link-previews")
+{
+    void Verify(bool ok, string name) { if (!ok) throw new Exception(name); Console.WriteLine("PASS: " + name); }
+    MessageLinkTests.Run(Verify); await PreviewTests.Run(Verify); return;
+}
+
 if (args.FirstOrDefault() == "--games-only")
 {
     await GameTests.Run(Path.Combine(Path.GetTempPath(), "Lantern-games-" + Guid.NewGuid().ToString("N")), (ok, name) => { if (!ok) throw new Exception("FAIL: " + name); Console.WriteLine("PASS: " + name); }); return;

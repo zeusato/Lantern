@@ -64,8 +64,10 @@ internal sealed partial class UiHarness : Application
         if (e.Args.FirstOrDefault() == "--pins-emoji") { await RunPinsAndEmoji(e.Args.ElementAtOrDefault(1)); return; }
         ShutdownMode = ShutdownMode.OnExplicitShutdown;
         var checkDesktop = e.Args.FirstOrDefault() == "--tray-display";
+        var checkPreviews = e.Args.FirstOrDefault() == "--link-previews";
+        var liveLink = e.Args.FirstOrDefault() == "--live-link" ? new Uri(e.Args[1]) : null;
         var trayOnly = checkDesktop || e.Args.FirstOrDefault() == "--tray";
-        var rootArgument = trayOnly ? e.Args.ElementAtOrDefault(1) : e.Args.FirstOrDefault();
+        var rootArgument = checkPreviews || liveLink is not null ? null : trayOnly ? e.Args.ElementAtOrDefault(1) : e.Args.FirstOrDefault();
         var root = Path.GetFullPath(rootArgument ?? Path.Combine(Path.GetTempPath(), "Lantern-ui-" + Guid.NewGuid().ToString("N"))); Directory.CreateDirectory(root);
         var workspace = Path.Combine(root, "workspace");
         SetApp("DataDirectory", workspace); SetApp("TestMode", true); SetApp("Settings", new AppSettings { Name = "Linh · Kiểm thử", Onboarded = true, Theme = "light", AutoUpdates = false, MessageToasts = false });
@@ -75,10 +77,19 @@ internal sealed partial class UiHarness : Application
         try
         {
             using var remoteIdentity = new Identity(Path.Combine(root, "remote"), "Minh Anh"); using var remoteStore = new LocalStore(Path.Combine(root, "remote")); await using var remote = new PeerNode(remoteIdentity, remoteStore); await remote.StartAsync(0, false, true);
-            window = new MainWindow(); MainWindow = window; window.Show();
+            window = checkPreviews ? new MainWindow(false, new LinkPreviews(new PreviewFixture(Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aF0cAAAAASUVORK5CYII=")))) : new MainWindow();
+            MainWindow = window; window.Show();
             var node = Field<PeerNode>(window, "node"); var store = Field<LocalStore>(window, "store");
             await Until(() => node.Port > 0, "Main window load");
             await node.ConnectAsync("127.0.0.1", remote.Port, remoteIdentity.Id); await Until(() => remote.IsConnected(node.Identity.Id), "UI peer connect"); await node.TrustAsync(remoteIdentity.Id); await remote.TrustAsync(node.Identity.Id);
+            if (checkPreviews || liveLink is not null)
+            {
+                if (liveLink is null) await CheckChatPreviews(window, node, remote, e.Args.ElementAtOrDefault(1));
+                else await CheckLiveLink(window, node, remote, liveLink);
+                var closedPreview = new TaskCompletionSource(); window.Closed += (_, _) => closedPreview.TrySetResult();
+                window.Close(); await closedPreview.Task.WaitAsync(TimeSpan.FromSeconds(8));
+                Vault.Dispose(); Shutdown(0); return;
+            }
             if (trayOnly)
             {
                 Settings.CloseToTray = true;
@@ -288,7 +299,7 @@ internal sealed partial class UiHarness : Application
             hyperlinks[0].RaiseEvent(navigate);
             Check(navigate.Handled && openedLink?.AbsoluteUri == "https://example.test/a?x=1&y=2", "Click navigation sends the exact URL to the browser action once");
             linkedText.SelectAll(); Check(EmojiAssets.SelectionText(linkedText.Selection.Start, linkedText.Selection.End) == linkedMessage, "Copy preserves original URL text, punctuation and colored emoji together");
-            Check(Visuals<RichTextBox>((Panel)window.FindName("MessagesPanel")).SelectMany(box => box.Document.Blocks.OfType<System.Windows.Documents.Paragraph>()).SelectMany(p => p.Inlines.OfType<System.Windows.Documents.Hyperlink>()).Any(link => link.NavigateUri.AbsoluteUri == "https://example.com/design"), "Received chat messages use the clickable link renderer");
+            Check(Visuals<LinkPreviewCard>((Panel)window.FindName("MessagesPanel")).Any(card => card.Link.AbsoluteUri == "https://example.com/design"), "Received chat messages render a link card");
             var htmlPath = Path.Combine(root, "interactive.html");
             await File.WriteAllTextAsync(htmlPath, "<!doctype html><meta charset='utf-8'><title>HTML fixture</title><style>button { color: rgb(12,34,56) }</style><button id='counter'>0</button><script>document.body.dataset.started='yes';document.querySelector('button').onclick=e=>e.target.textContent=Number(e.target.textContent)+1;fetch('https://example.test/blocked').catch(()=>document.body.dataset.blocked='yes');</script>");
             var htmlOffer = await remote.OfferFileAsync(node.Identity.Id, htmlPath);
@@ -537,7 +548,7 @@ internal sealed partial class UiHarness : Application
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             bool isImage = request.RequestUri!.AbsolutePath == "/cover.png";
-            HttpContent content = isImage ? new ByteArrayContent(image) : new StringContent("<meta property='og:title' content='Thiết kế &amp; màu sắc'><meta property='og:image' content='/cover.png'>");
+            HttpContent content = isImage ? new ByteArrayContent(image) : new StringContent("<meta property='og:title' content='Thiết kế &amp; màu sắc'><meta property='og:image' content='/cover.png'><meta property='og:description' content='Mô tả bài viết'>");
             content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue(isImage ? "image/png" : "text/html"); return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
         }
     }
